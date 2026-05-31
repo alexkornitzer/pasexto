@@ -1,0 +1,21 @@
+# Elixir
+/_build/
+/cover/
+/deps/
+/doc/
+/tmp/
+erl_crash.dump
+*.ez
+pasexto-*.tar
+
+# Vim
+*.sw*
+
+# Zig
+.zig-cache/
+/build-*/
+/build/
+/debug/
+/docgen_tmp/
+/release/
+zig-out/

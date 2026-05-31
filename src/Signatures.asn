@@ -1,0 +1,7 @@
+Signatures DEFINITIONS ::=
+BEGIN
+  Ecdsa-Sig-Value ::= SEQUENCE {
+    r INTEGER,
+    s INTEGER
+  }
+END
