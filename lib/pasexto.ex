@@ -262,6 +262,15 @@ defmodule Pasexto do
     end
   end
 
+  @doc """
+  Peek at the footer of a token.
+
+  ## Options
+
+  * `deprecated` - Allows the usage of deprecated versions, defaults to `false`.
+  """
+  @spec peek(version(), purpose(), binary(), keyword()) ::
+          {:ok, binary() | map()} | {:error, term()}
   def peek(version, purpose, token, opts \\ []) do
     deprecated = Keyword.get(opts, :deprecated, false)
 
