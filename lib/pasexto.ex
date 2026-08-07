@@ -198,6 +198,12 @@ defmodule Pasexto do
   * `implicits` - A map or binary of assertions expected to have been bound to
     the token, defaults to `nil`.
 
+  * `max_depth` - The maximum level of nesting allowed within a JSON footer
+    object, defaults to `1`.
+
+  * `max_keys` - The maximum number of keys allowed within a JSON footer
+    object, defaults to `10`.
+
   * `rules` - A collection of rules to verify the claims within a token,
     defaults to `nil`. If `nil` then the following rules are applied:
       ```
@@ -268,6 +274,12 @@ defmodule Pasexto do
   ## Options
 
   * `deprecated` - Allows the usage of deprecated versions, defaults to `false`.
+
+  * `max_depth` - The maximum level of nesting allowed within a JSON footer
+    object, defaults to `1`.
+
+  * `max_keys` - The maximum number of keys allowed within a JSON footer
+    object, defaults to `10`.
   """
   @spec peek(version(), purpose(), binary(), keyword()) ::
           {:ok, binary() | map()} | {:error, term()}
