@@ -1,6 +1,13 @@
 # Changelog
 
 
+## v0.1.2 (2026-08-19)
+
+### Enhancements
+
+    * build: allow zig target to be set through `ZIG_TARGET`.
+
+
 ## v0.1.1 (2026-08-07)
 
 ### Fixes
