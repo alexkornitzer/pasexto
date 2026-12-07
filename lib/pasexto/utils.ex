@@ -98,6 +98,7 @@ defmodule Pasexto.Utils do
     case String.split(token, ".", parts: 4) do
       [^version, ^purpose, d, ^f] -> decode_message(d)
       [^version, ^purpose, _, _] -> {:error, :invalid_footer}
+      [^version, ^purpose, _] when byte_size(f) > 0 -> {:error, :invalid_footer}
       [^version, ^purpose, d] -> decode_message(d)
       _ -> {:error, :invalid_token}
     end

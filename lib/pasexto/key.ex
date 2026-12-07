@@ -35,7 +35,7 @@ defmodule Pasexto.Key do
   @type purpose :: :local | :public
 
   @typedoc "The protocol version for the key."
-  @type version :: :v1 | :v2 | :v3 | :v4
+  @type version :: :v1 | :v2 | :v3 | :v4 | :v5 | :v6
 
   defstruct [:material, :purpose, :version]
 
@@ -50,6 +50,82 @@ defmodule Pasexto.Key do
   """
   @spec new(version(), purpose(), material() | nil) :: t()
   def new(version, purpose, material \\ nil)
+
+  def new(:v6, :local, nil) do
+    new(:v6, :local, :crypto.strong_rand_bytes(32))
+  end
+
+  def new(:v6, :local, material) when byte_size(material) == 32 do
+    %__MODULE__{material: material, purpose: :local, version: :v6}
+  end
+
+  def new(:v6, :local, _), do: raise_invalid_material(:v6, :local)
+
+  def new(:v6, :public, nil) do
+    new(:v6, :public, :crypto.strong_rand_bytes(32))
+  end
+
+  def new(:v6, :public, {pk, nil} = material) when byte_size(pk) == 1312 do
+    %__MODULE__{material: material, purpose: :public, version: :v6}
+  end
+
+  def new(:v6, :public, {pk, seed} = material)
+      when byte_size(pk) == 1312 and byte_size(seed) == 32 do
+    %__MODULE__{material: material, purpose: :public, version: :v6}
+  end
+
+  def new(:v6, :public, <<pk::binary-size(1312)>>) do
+    %__MODULE__{material: {pk, nil}, purpose: :public, version: :v6}
+  end
+
+  def new(:v6, :public, seed) when byte_size(seed) == 32 do
+    # NOTE: Only supported in OTP 30 or above so just using Zig for now
+    # {pk, _sk} = :crypto.generate_key(:mldsa44, [], {:seed, seed})
+    {pk, _sk} = :crypto_ext.generate_key(:mldsa44, [], {:seed, seed})
+    %__MODULE__{material: {pk, seed}, purpose: :public, version: :v6}
+  end
+
+  def new(:v6, :public, _), do: raise_invalid_material(:v6, :public)
+
+  def new(:v6, purpose, _), do: raise_invalid_purpose(purpose)
+
+  def new(:v5, :local, nil) do
+    new(:v5, :local, :crypto.strong_rand_bytes(32))
+  end
+
+  def new(:v5, :local, material) when byte_size(material) == 32 do
+    %__MODULE__{material: material, purpose: :local, version: :v5}
+  end
+
+  def new(:v5, :local, _), do: raise_invalid_material(:v5, :local)
+
+  def new(:v5, :public, nil) do
+    new(:v5, :public, :crypto.strong_rand_bytes(32))
+  end
+
+  def new(:v5, :public, {pk, nil} = material) when byte_size(pk) == 2592 do
+    %__MODULE__{material: material, purpose: :public, version: :v5}
+  end
+
+  def new(:v5, :public, {pk, seed} = material)
+      when byte_size(pk) == 2592 and byte_size(seed) == 32 do
+    %__MODULE__{material: material, purpose: :public, version: :v5}
+  end
+
+  def new(:v5, :public, pk) when byte_size(pk) == 2592 do
+    %__MODULE__{material: {pk, nil}, purpose: :public, version: :v5}
+  end
+
+  def new(:v5, :public, seed) when byte_size(seed) == 32 do
+    # NOTE: Only supported in OTP 30 or above so just using Zig for now
+    # {pk, _sk} = :crypto.generate_key(:mldsa87, [], {:seed, seed})
+    {pk, _sk} = :crypto_ext.generate_key(:mldsa87, [], {:seed, seed})
+    %__MODULE__{material: {pk, seed}, purpose: :public, version: :v5}
+  end
+
+  def new(:v5, :public, _), do: raise_invalid_material(:v5, :public)
+
+  def new(:v5, purpose, _), do: raise_invalid_purpose(purpose)
 
   def new(:v4, :local, nil) do
     new(:v4, :local, :crypto.strong_rand_bytes(32))
@@ -243,6 +319,24 @@ defmodule Pasexto.Key do
         {:ECPrivateKey, :ecPrivkeyVer1, sk, ^curve, point, :asn1_NOVALUE} ->
           cpk = Utils.compress_public_key(point)
           {cpk, sk}
+
+        {:"ML-DSAPrivateKey", :mldsa44, seed, sk} when byte_size(seed) == 32 ->
+          # NOTE: Only supported in OTP 30 or above so just using Zig for now
+          # {pk, ^sk} = :crypto.generate_key(:mldsa44, [], {:seed, seed})
+          {pk, ^sk} = :crypto_ext.generate_key(:mldsa44, [], {:seed, seed})
+          {pk, seed}
+
+        {:"ML-DSAPrivateKey", :mldsa87, seed, sk} when byte_size(seed) == 32 ->
+          # NOTE: Only supported in OTP 30 or above so just using Zig for now
+          # {pk, ^sk} = :crypto.generate_key(:mldsa87, [], {:seed, seed})
+          {pk, ^sk} = :crypto_ext.generate_key(:mldsa87, [], {:seed, seed})
+          {pk, seed}
+
+        {:"ML-DSAPublicKey", :mldsa44, pk} ->
+          {pk, nil}
+
+        {:"ML-DSAPublicKey", :mldsa87, pk} ->
+          {pk, nil}
 
         {:RSAPrivateKey, :"two-prime", pe, 65537, se, p1, p2, e1, e2, c, :asn1_NOVALUE} ->
           case {:binary.encode_unsigned(pe), :binary.encode_unsigned(se)} do

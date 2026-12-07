@@ -87,11 +87,13 @@ defmodule Pasexto do
   alias Pasexto.Protocol.V2
   alias Pasexto.Protocol.V3
   alias Pasexto.Protocol.V4
+  alias Pasexto.Protocol.V5
+  alias Pasexto.Protocol.V6
   alias Pasexto.Rules
   alias Pasexto.Utils
 
   @type purpose :: :local | :public
-  @type version :: :v1 | :v2 | :v3 | :v4
+  @type version :: :v1 | :v2 | :v3 | :v4 | :v5 | :v6
 
   @doc """
   Builds a PASETO token for the given version and purpose.
@@ -151,6 +153,18 @@ defmodule Pasexto do
          {:ok, footer} <- encode_footer(footer),
          {:ok, message} <- encode_json(claims) do
       case version do
+        :v6 ->
+          case purpose do
+            :local -> V6.encrypt(key, message, footer, implicit)
+            :public -> V6.sign(key, message, footer, implicit)
+          end
+
+        :v5 ->
+          case purpose do
+            :local -> V5.encrypt(key, message, footer, implicit)
+            :public -> V5.sign(key, message, footer, implicit)
+          end
+
         :v4 ->
           case purpose do
             :local -> V4.encrypt(key, message, footer, implicit)
@@ -231,6 +245,18 @@ defmodule Pasexto do
          {:ok, key} <- fetch_key(key, footer),
          {:ok, implicit} <- encode_implicits(implicits, version) do
       case version do
+        :v6 ->
+          case purpose do
+            :local -> V6.decrypt(key, token, foot, implicit)
+            :public -> V6.verify(key, token, foot, implicit)
+          end
+
+        :v5 ->
+          case purpose do
+            :local -> V5.decrypt(key, token, foot, implicit)
+            :public -> V5.verify(key, token, foot, implicit)
+          end
+
         :v4 ->
           case purpose do
             :local -> V4.decrypt(key, token, foot, implicit)
@@ -482,6 +508,8 @@ defmodule Pasexto do
   defp validate_key(%Keyring{version: v, purpose: p}, v, p), do: :ok
   defp validate_key(_, _, _), do: raise(ArgumentError)
 
+  defp validate_version(:v6, _), do: :ok
+  defp validate_version(:v5, _), do: :ok
   defp validate_version(:v4, _), do: :ok
   defp validate_version(:v3, _), do: :ok
   defp validate_version(:v2, true), do: :ok

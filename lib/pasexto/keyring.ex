@@ -30,7 +30,7 @@ defmodule Pasexto.Keyring do
   """
   @spec new(Key.version(), Key.purpose()) :: t()
   def new(version, purpose)
-      when version in [:v1, :v2, :v3, :v4] and purpose in [:local, :public] do
+      when version in [:v1, :v2, :v3, :v4, :v5, :v6] and purpose in [:local, :public] do
     %__MODULE__{keys: %{}, purpose: purpose, version: version}
   end
 

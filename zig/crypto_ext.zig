@@ -1,9 +1,14 @@
+const builtin = @import("builtin");
 const std = @import("std");
 const argon2 = std.crypto.pwhash.argon2;
 const Blake2b = std.crypto.hash.blake2.Blake2b;
 const Curve25519 = std.crypto.ecc.Curve25519;
 const Edwards25519 = std.crypto.ecc.Edwards25519;
 const Hkdf = std.crypto.kdf.hkdf.Hkdf;
+const MLDSA44 = std.crypto.sign.mldsa.MLDSA44;
+const MLDSA87 = std.crypto.sign.mldsa.MLDSA87;
+const MlKem768X25519 = std.crypto.kem.hybrid.MlKem768X25519;
+const MLKem1024 = std.crypto.kem.ml_kem.MLKem1024;
 const P384 = std.crypto.ecc.P384;
 const XChaCha20IEFT = std.crypto.stream.chacha.XChaCha20IETF;
 const XChaCha20Poly1305 = std.crypto.aead.chacha_poly.XChaCha20Poly1305;
@@ -99,6 +104,36 @@ fn crypto_one_time_aead(env: ?*erl.ErlNifEnv, argc: c_int, argv: [*c]const erl.E
     return erl.enif_raise_exception(env, term);
 }
 
+fn decapsulate_key(env: ?*erl.ErlNifEnv, argc: c_int, argv: [*c]const erl.ERL_NIF_TERM) callconv(.c) erl.ERL_NIF_TERM {
+    var esec: erl.ErlNifBinary = undefined;
+    var key: erl.ErlNifBinary = undefined;
+    var sec: erl.ERL_NIF_TERM = undefined;
+    if (argc != 3) {
+        return erl.enif_make_badarg(env);
+    }
+    if (erl.enif_inspect_binary(env, argv[1], &key) == 0) {
+        return erl.enif_make_badarg(env);
+    }
+    if (erl.enif_inspect_binary(env, argv[2], &esec) == 0) {
+        return erl.enif_make_badarg(env);
+    }
+    if (key.size != 32) {
+        return erl.enif_make_badarg(env);
+    }
+    if (esec.size != 1120) {
+        return erl.enif_make_badarg(env);
+    }
+    if (argv[0] == Atoms.MLKEM768X25519) {
+        const ptr = erl.enif_make_new_binary(env, 32, &sec);
+        const sk = MlKem768X25519.SecretKey.fromBytes(key.data[0..32]).decaps(esec.data[0..1120]) catch return Atoms.ERROR;
+        @memcpy(ptr, &sk);
+        return sec;
+    }
+    const reason = erl.enif_make_string(env, "Bad key type", erl.ERL_NIF_LATIN1);
+    const term = erl.enif_make_tuple2(env, Atoms.BADARG, reason);
+    return erl.enif_raise_exception(env, term);
+}
+
 fn decompress_key(env: ?*erl.ErlNifEnv, argc: c_int, argv: [*c]const erl.ERL_NIF_TERM) callconv(.c) erl.ERL_NIF_TERM {
     var key: erl.ErlNifBinary = undefined;
     var sec1: erl.ERL_NIF_TERM = undefined;
@@ -136,6 +171,116 @@ fn ed25519_to_x25519(env: ?*erl.ErlNifEnv, argc: c_int, argv: [*c]const erl.ERL_
     const ptr = erl.enif_make_new_binary(env, 32, &term);
     @memcpy(ptr, &xc.toBytes());
     return term;
+}
+
+fn encapsulate_key(env: ?*erl.ErlNifEnv, argc: c_int, argv: [*c]const erl.ERL_NIF_TERM) callconv(.c) erl.ERL_NIF_TERM {
+    var esec: erl.ERL_NIF_TERM = undefined;
+    var key: erl.ErlNifBinary = undefined;
+    var sec: erl.ERL_NIF_TERM = undefined;
+    if (argc != 2) {
+        return erl.enif_make_badarg(env);
+    }
+    if (erl.enif_inspect_binary(env, argv[1], &key) == 0) {
+        return erl.enif_make_badarg(env);
+    }
+    if (key.size != 1216) {
+        return erl.enif_make_badarg(env);
+    }
+    if (argv[0] == Atoms.MLKEM768X25519) {
+        const eptr = erl.enif_make_new_binary(env, 1120, &esec);
+        const sptr = erl.enif_make_new_binary(env, 32, &sec);
+        var threaded: std.Io.Threaded = .init(std.heap.c_allocator, .{});
+        const shared = MlKem768X25519.PublicKey.fromBytes(key.data[0..1216]).encaps(threaded.io()) catch return Atoms.ERROR;
+        @memcpy(eptr, &shared.ciphertext);
+        @memcpy(sptr, &shared.shared_secret);
+        return erl.enif_make_tuple2(env, sec, esec);
+    }
+    const reason = erl.enif_make_string(env, "Bad key type", erl.ERL_NIF_LATIN1);
+    const term = erl.enif_make_tuple2(env, Atoms.BADARG, reason);
+    return erl.enif_raise_exception(env, term);
+}
+
+fn generate_key(env: ?*erl.ErlNifEnv, argc: c_int, argv: [*c]const erl.ERL_NIF_TERM) callconv(.c) erl.ERL_NIF_TERM {
+    return erl.enif_schedule_nif(env, "generate_key_dirty", erl.ERL_NIF_DIRTY_JOB_CPU_BOUND, check_generate_key_dirty, argc, argv);
+}
+
+fn check_generate_key_dirty(env: ?*erl.ErlNifEnv, argc: c_int, argv: [*c]const erl.ERL_NIF_TERM) callconv(.c) erl.ERL_NIF_TERM {
+    if (argc > 0 and (argv[0] == Atoms.MLDSA44 or argv[0] == Atoms.MLDSA87 or argv[0] == Atoms.MLKEM768X25519 or argv[0] == Atoms.MLKEM1024)) {
+        if (get_stack_size()) |limit| {
+            if (limit < 2_097_152) {
+                const reason = erl.enif_make_string(env, "Stack size is too small, must be at least +sssdcpu 256", erl.ERL_NIF_LATIN1);
+                const term = erl.enif_make_tuple2(env, Atoms.BADARG, reason);
+                return erl.enif_raise_exception(env, term);
+            }
+        }
+    }
+    return generate_key_dirty(env, argc, argv);
+}
+
+fn generate_key_dirty(env: ?*erl.ErlNifEnv, argc: c_int, argv: [*c]const erl.ERL_NIF_TERM) callconv(.c) erl.ERL_NIF_TERM {
+    if (argc != 3) {
+        return erl.enif_make_badarg(env);
+    }
+    if (argv[0] == Atoms.MLDSA44 or argv[0] == Atoms.MLDSA87 or argv[0] == Atoms.MLKEM768X25519 or argv[0] == Atoms.MLKEM1024) {
+        var arity: c_int = undefined;
+        var pk: erl.ERL_NIF_TERM = undefined;
+        var sk: erl.ERL_NIF_TERM = undefined;
+        var seed: erl.ErlNifBinary = undefined;
+        var tuple: [*]erl.ERL_NIF_TERM = undefined;
+        if (erl.enif_get_tuple(env, argv[2], &arity, @ptrCast(&tuple)) == 0) {
+            return erl.enif_make_badarg(env);
+        }
+        if (arity == 2 and tuple[0] == Atoms.SEED) {
+            if (erl.enif_inspect_binary(env, tuple[1], &seed) == 0) {
+                return erl.enif_make_badarg(env);
+            }
+        } else {
+            const reason = erl.enif_make_string(env, "Bad option", erl.ERL_NIF_LATIN1);
+            const term = erl.enif_make_tuple2(env, Atoms.BADARG, reason);
+            return erl.enif_raise_exception(env, term);
+        }
+        if (argv[0] == Atoms.MLDSA44) {
+            if (seed.size != 32) {
+                return erl.enif_make_badarg(env);
+            }
+            const pair = MLDSA44.KeyPair.generateDeterministic(seed.data[0..32].*) catch return Atoms.ERROR;
+            const ppk = erl.enif_make_new_binary(env, 1312, &pk);
+            const psk = erl.enif_make_new_binary(env, 2560, &sk);
+            @memcpy(ppk, &pair.public_key.toBytes());
+            @memcpy(psk, &pair.secret_key.toBytes());
+        } else if (argv[0] == Atoms.MLDSA87) {
+            if (seed.size != 32) {
+                return erl.enif_make_badarg(env);
+            }
+            const pair = MLDSA87.KeyPair.generateDeterministic(seed.data[0..32].*) catch return Atoms.ERROR;
+            const ppk = erl.enif_make_new_binary(env, 2592, &pk);
+            const psk = erl.enif_make_new_binary(env, 4896, &sk);
+            @memcpy(ppk, &pair.public_key.toBytes());
+            @memcpy(psk, &pair.secret_key.toBytes());
+        } else if (argv[0] == Atoms.MLKEM768X25519) {
+            if (seed.size != 32) {
+                return erl.enif_make_badarg(env);
+            }
+            const pair = MlKem768X25519.KeyPair.generateDeterministic(seed.data[0..32].*) catch return Atoms.ERROR;
+            const ppk = erl.enif_make_new_binary(env, 1216, &pk);
+            const psk = erl.enif_make_new_binary(env, 32, &sk);
+            @memcpy(ppk, &pair.public_key.toBytes());
+            @memcpy(psk, &pair.secret_key.toBytes());
+        } else if (argv[0] == Atoms.MLKEM1024) {
+            if (seed.size != 64) {
+                return erl.enif_make_badarg(env);
+            }
+            const pair = MLKem1024.KeyPair.generateDeterministic(seed.data[0..64].*) catch return Atoms.ERROR;
+            const ppk = erl.enif_make_new_binary(env, 1568, &pk);
+            const psk = erl.enif_make_new_binary(env, 3168, &sk);
+            @memcpy(ppk, &pair.public_key.toBytes());
+            @memcpy(psk, &pair.secret_key.toBytes());
+        }
+        return erl.enif_make_tuple2(env, pk, sk);
+    }
+    const reason = erl.enif_make_string(env, "Bad key type", erl.ERL_NIF_LATIN1);
+    const term = erl.enif_make_tuple2(env, Atoms.BADARG, reason);
+    return erl.enif_raise_exception(env, term);
 }
 
 fn hash(env: ?*erl.ErlNifEnv, argc: c_int, argv: [*c]const erl.ERL_NIF_TERM) callconv(.c) erl.ERL_NIF_TERM {
@@ -315,6 +460,27 @@ fn kdf_dirty(env: ?*erl.ErlNifEnv, argc: c_int, argv: [*c]const erl.ERL_NIF_TERM
     return raise_exception(env, Atoms.BADARG, 0, "Bad digest type", src.file, src.line);
 }
 
+extern "c" fn pthread_get_stacksize_np(thread: std.c.pthread_t) usize;
+extern "c" fn pthread_getattr_np(thread: std.c.pthread_t, attr: *std.c.pthread_attr_t) c_int;
+
+fn get_stack_size() ?usize {
+    switch (builtin.os.tag) {
+        .macos => {
+            return pthread_get_stacksize_np(std.c.pthread_self());
+        },
+        .linux => {
+            if (!builtin.link_libc) return null;
+            var attr: std.c.pthread_attr_t = undefined;
+            if (pthread_getattr_np(std.c.pthread_self(), &attr) != 0) return null;
+            defer _ = std.c.pthread_attr_destroy(&attr);
+            var size: usize = 0;
+            if (std.c.pthread_attr_getstacksize(&attr, &size) != 0) return null;
+            return size;
+        },
+        else => return null,
+    }
+}
+
 fn raise_exception(env: ?*erl.ErlNifEnv, id: erl.ERL_NIF_TERM, argn: c_int, exp: [*c]const u8, file: [*c]const u8, line: u64) erl.ERL_NIF_TERM {
     var info: erl.ERL_NIF_TERM = undefined;
     var keys: [3]erl.ERL_NIF_TERM = undefined;
@@ -342,10 +508,15 @@ const Atoms = struct {
     var KEY: erl.ERL_NIF_TERM = undefined;
     var LENGTH: erl.ERL_NIF_TERM = undefined;
     var MEMORY_COST: erl.ERL_NIF_TERM = undefined;
+    var MLDSA44: erl.ERL_NIF_TERM = undefined;
+    var MLDSA87: erl.ERL_NIF_TERM = undefined;
+    var MLKEM768X25519: erl.ERL_NIF_TERM = undefined;
+    var MLKEM1024: erl.ERL_NIF_TERM = undefined;
     var OK: erl.ERL_NIF_TERM = undefined;
     var PARALLELISM_DEGREE: erl.ERL_NIF_TERM = undefined;
     var P384: erl.ERL_NIF_TERM = undefined;
     var SECRET: erl.ERL_NIF_TERM = undefined;
+    var SEED: erl.ERL_NIF_TERM = undefined;
     var SHA384: erl.ERL_NIF_TERM = undefined;
     var TIME_COST: erl.ERL_NIF_TERM = undefined;
     var TRUE: erl.ERL_NIF_TERM = undefined;
@@ -362,10 +533,15 @@ fn load(env: ?*erl.ErlNifEnv, _: [*c]?*anyopaque, _: erl.ERL_NIF_TERM) callconv(
     Atoms.KEY = erl.enif_make_atom(env, "key");
     Atoms.LENGTH = erl.enif_make_atom(env, "length");
     Atoms.MEMORY_COST = erl.enif_make_atom(env, "memory_cost");
+    Atoms.MLDSA44 = erl.enif_make_atom(env, "mldsa44");
+    Atoms.MLDSA87 = erl.enif_make_atom(env, "mldsa87");
+    Atoms.MLKEM768X25519 = erl.enif_make_atom(env, "mlkem768x25519");
+    Atoms.MLKEM1024 = erl.enif_make_atom(env, "mlkem1024");
     Atoms.OK = erl.enif_make_atom(env, "ok");
     Atoms.PARALLELISM_DEGREE = erl.enif_make_atom(env, "parallelism_degree");
     Atoms.P384 = erl.enif_make_atom(env, "secp384r1");
     Atoms.SECRET = erl.enif_make_atom(env, "secret");
+    Atoms.SEED = erl.enif_make_atom(env, "seed");
     Atoms.SHA384 = erl.enif_make_atom(env, "sha384");
     Atoms.TIME_COST = erl.enif_make_atom(env, "time_cost");
     Atoms.TRUE = erl.enif_make_atom(env, "true");
@@ -386,6 +562,11 @@ var funcs = [_]erl.ErlNifFunc{ erl.ErlNifFunc{
     .fptr = crypto_one_time_aead,
     .flags = 0,
 }, erl.ErlNifFunc{
+    .name = "decapsulate_key",
+    .arity = 3,
+    .fptr = decapsulate_key,
+    .flags = 0,
+}, erl.ErlNifFunc{
     .name = "decompress_key",
     .arity = 2,
     .fptr = decompress_key,
@@ -394,6 +575,16 @@ var funcs = [_]erl.ErlNifFunc{ erl.ErlNifFunc{
     .name = "ed25519_to_x25519",
     .arity = 1,
     .fptr = ed25519_to_x25519,
+    .flags = 0,
+}, erl.ErlNifFunc{
+    .name = "encapsulate_key",
+    .arity = 2,
+    .fptr = encapsulate_key,
+    .flags = 0,
+}, erl.ErlNifFunc{
+    .name = "generate_key_nif",
+    .arity = 3,
+    .fptr = generate_key,
     .flags = 0,
 }, erl.ErlNifFunc{
     .name = "hash",

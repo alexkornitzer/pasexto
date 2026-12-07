@@ -40,7 +40,7 @@ defmodule Pasexto.Paserk do
   alias Pasexto.Utils
   alias Pasexto.Wrapper
 
-  @type kind :: :k1 | :k2 | :k3 | :k4
+  @type kind :: :k1 | :k2 | :k3 | :k4 | :k5 | :k6
   @type purpose ::
           :lid
           | :local
@@ -69,6 +69,8 @@ defmodule Pasexto.Paserk do
     * for `v2` this must be a Ed25519 public key.
     * for `v3` this must be a P-384 public key.
     * for `v4` this must be a Ed25519 public key.
+    * for `v5` this must be a ML-KEM-1024 public key.
+    * for `v6` this must be a X-Wing public key.
 
   * `wrapper` - A `Pasexto.Wrapper` for use with `:local_wrap` and
     `:secret_wrap`.
@@ -77,19 +79,205 @@ defmodule Pasexto.Paserk do
   following options for their key derivation functions:
 
   * `iterations` - defines how many iterations to perform, defaults to
-    `100_000`. Versions `v1` and `v3` only.
+    `100_000`. Versions `v1`, `v3` and `v5` only.
 
   * `memory_cost` - defines how much memory to use in bytes, defaults to
-    `67_108_864`. Versions `v2` and `v4` only.
+    `67_108_864`. Versions `v2`, `v4` and `v6` only.
 
   * `parallelism_degree` - defines the independent number of tasks, defaults to
-    `1`. Versions `v2` and `v4` only.
+    `1`. Versions `v2`, `v4` and `v6` only.
 
   * `time_cost` - defines the execution time as a number of iterations,
-    defaults to `2`. Versions `v2` and `v4` only.
+    defaults to `2`. Versions `v2`, `v4` and `v6` only.
   """
   @spec build(kind(), purpose(), Key.t(), keyword) :: {:ok, binary()} | {:error, term()}
   def build(kind, purpose, key, opts \\ [])
+
+  def build(:k6, :lid, %Key{} = key, []) do
+    with {:ok, local} = build(:k6, :local, key) do
+      hash = :crypto_ext.hash(:blake2b, "k6.lid." <> local, length: 33)
+      {:ok, "k6.lid." <> Base.url_encode64(hash, padding: false)}
+    end
+  end
+
+  def build(:k6, :local, %Key{} = key, []) do
+    with {:ok, material} <- Key.extract(key, :v6, :local) do
+      {:ok, "k6.local." <> Base.url_encode64(material, padding: false)}
+    end
+  end
+
+  def build(:k6, :local_pw, %Key{} = key, opts) do
+    {password, opts} = Keyword.pop!(opts, :password)
+
+    with {:ok, material} <- Key.extract(key, :v6, :local) do
+      {:ok, PBKW.encrypt(password, :v6, "k6.local-pw.", material, opts)}
+    end
+  end
+
+  def build(:k6, :local_wrap, %Key{} = key, opts) do
+    wrapper = Keyword.fetch!(opts, :wrapper)
+    prefix = Wrapper.prefix(wrapper)
+    header = "k6.local-wrap.#{prefix}."
+
+    with {:ok, material} <- Key.extract(key, :v6, :local),
+         {:ok, data} <- Wrapper.wrap(wrapper, :v6, header, material) do
+      {:ok, header <> data}
+    end
+  end
+
+  def build(:k6, :pid, %Key{} = key, []) do
+    with {:ok, public} = build(:k6, :public, key) do
+      hash = :crypto_ext.hash(:blake2b, "k6.pid." <> public, length: 33)
+      {:ok, "k6.pid." <> Base.url_encode64(hash, padding: false)}
+    end
+  end
+
+  def build(:k6, :public, %Key{} = key, []) do
+    with {:ok, {pk, nil}} <- Key.extract(key, :v6, :public) do
+      {:ok, "k6.public." <> Base.url_encode64(pk, padding: false)}
+    end
+  end
+
+  def build(:k6, :seal, %Key{} = key, opts) do
+    public_key = Keyword.fetch!(opts, :public_key)
+
+    case public_key do
+      pk when byte_size(pk) == 1216 -> :ok
+      _ -> raise ArgumentError, "public_key must be a valid X-Wing public key"
+    end
+
+    with {:ok, material} <- Key.extract(key, :v6, :local) do
+      {:ok, PKE.encrypt(public_key, :v6, "k6.seal.", material)}
+    end
+  end
+
+  def build(:k6, :secret, %Key{} = key, []) do
+    with {:ok, {_pk, sk}} <- Key.extract(key, :v6, :public) do
+      {:ok, "k6.secret." <> Base.url_encode64(sk, padding: false)}
+    end
+  end
+
+  def build(:k6, :secret_pw, %Key{} = key, opts) do
+    {password, opts} = Keyword.pop!(opts, :password)
+
+    with {:ok, {_pk, sk}} <- Key.extract(key, :v6, :public) do
+      {:ok, PBKW.encrypt(password, :v6, "k6.secret-pw.", sk, opts)}
+    end
+  end
+
+  def build(:k6, :secret_wrap, %Key{} = key, opts) do
+    wrapper = Keyword.fetch!(opts, :wrapper)
+    prefix = Wrapper.prefix(wrapper)
+    header = "k6.secret-wrap.#{prefix}."
+
+    with {:ok, material} <- Key.extract(key, :v6, :public),
+         {:ok, data} <- Wrapper.wrap(wrapper, :v6, header, material) do
+      {:ok, header <> data}
+    end
+  end
+
+  def build(:k6, :sid, %Key{} = key, []) do
+    with {:ok, secret} = build(:k6, :secret, key) do
+      hash = :crypto_ext.hash(:blake2b, "k6.sid." <> secret, length: 33)
+      {:ok, "k6.sid." <> Base.url_encode64(hash, padding: false)}
+    end
+  end
+
+  def build(:k5, :lid, %Key{} = key, []) do
+    with {:ok, local} = build(:k5, :local, key) do
+      <<hash::binary-size(33), _::binary>> = :crypto.hash(:sha384, "k5.lid." <> local)
+      {:ok, "k5.lid." <> Base.url_encode64(hash, padding: false)}
+    end
+  end
+
+  def build(:k5, :local, %Key{} = key, []) do
+    with {:ok, material} <- Key.extract(key, :v5, :local) do
+      {:ok, "k5.local." <> Base.url_encode64(material, padding: false)}
+    end
+  end
+
+  def build(:k5, :local_pw, %Key{} = key, opts) do
+    {password, opts} = Keyword.pop!(opts, :password)
+
+    with {:ok, material} <- Key.extract(key, :v5, :local) do
+      {:ok, PBKW.encrypt(password, :v5, "k5.local-pw.", material, opts)}
+    end
+  end
+
+  def build(:k5, :local_wrap, %Key{} = key, opts) do
+    wrapper = Keyword.fetch!(opts, :wrapper)
+    prefix = Wrapper.prefix(wrapper)
+    header = "k5.local-wrap.#{prefix}."
+
+    with {:ok, material} <- Key.extract(key, :v5, :local),
+         {:ok, data} <- Wrapper.wrap(wrapper, :v5, header, material) do
+      {:ok, header <> data}
+    end
+  end
+
+  def build(:k5, :pid, %Key{} = key, []) do
+    with {:ok, public} = build(:k5, :public, key) do
+      <<hash::binary-size(33), _::binary>> = :crypto.hash(:sha384, "k5.pid." <> public)
+      {:ok, "k5.pid." <> Base.url_encode64(hash, padding: false)}
+    end
+  end
+
+  def build(:k5, :public, %Key{} = key, []) do
+    with {:ok, {pk, nil}} <- Key.extract(key, :v5, :public) do
+      {:ok, "k5.public." <> Base.url_encode64(pk, padding: false)}
+    end
+  end
+
+  def build(:k5, :seal, %Key{} = key, opts) do
+    public_key = Keyword.fetch!(opts, :public_key)
+
+    case public_key do
+      pk when byte_size(pk) == 1568 -> :ok
+      _ -> raise ArgumentError, "public_key must be a valid ML-KEM-1024 public key"
+    end
+
+    with {:ok, material} <- Key.extract(key, :v5, :local) do
+      {:ok, PKE.encrypt(public_key, :v5, "k5.seal.", material)}
+    end
+  end
+
+  def build(:k5, :secret, %Key{} = key, []) do
+    with {:ok, {_, sk}} <- Key.extract(key, :v5, :public) do
+      case sk do
+        nil ->
+          {:error, :invalid_key}
+
+        _ ->
+          {:ok, "k5.secret." <> Base.url_encode64(sk, padding: false)}
+      end
+    end
+  end
+
+  def build(:k5, :secret_pw, %Key{} = key, opts) do
+    {password, opts} = Keyword.pop!(opts, :password)
+
+    with {:ok, {_, sk}} <- Key.extract(key, :v5, :public) do
+      {:ok, PBKW.encrypt(password, :v5, "k5.secret-pw.", sk, opts)}
+    end
+  end
+
+  def build(:k5, :secret_wrap, %Key{} = key, opts) do
+    wrapper = Keyword.fetch!(opts, :wrapper)
+    prefix = Wrapper.prefix(wrapper)
+    header = "k5.secret-wrap.#{prefix}."
+
+    with {:ok, material} <- Key.extract(key, :v5, :public),
+         {:ok, data} <- Wrapper.wrap(wrapper, :v5, header, material) do
+      {:ok, header <> data}
+    end
+  end
+
+  def build(:k5, :sid, %Key{} = key, []) do
+    with {:ok, secret} = build(:k5, :secret, key) do
+      <<hash::binary-size(33), _::binary>> = :crypto.hash(:sha384, "k5.sid." <> secret)
+      {:ok, "k5.sid." <> Base.url_encode64(hash, padding: false)}
+    end
+  end
 
   def build(:k4, :lid, %Key{} = key, []) do
     with {:ok, local} = build(:k4, :local, key) do
@@ -531,6 +719,8 @@ defmodule Pasexto.Paserk do
     * for `v2` this must be a Ed25519 private key.
     * for `v3` this must be a P-384 private key.
     * for `v4` this must be a Ed25519 private key.
+    * for `v5` this must be a ML-KEM-1024 private key.
+    * for `v6` this must be a X-Wing private key.
 
   * `wrapper` - A `Pasexto.Wrapper` for use with `:local_wrap` and `:secret_wrap`.
 
@@ -539,6 +729,222 @@ defmodule Pasexto.Paserk do
   """
   @spec parse(kind(), purpose(), binary(), keyword) :: {:ok, binary()} | {:error, term()}
   def parse(kind, purpose, paserk, opts \\ [])
+
+  def parse(:k6, :lid, _paserk, []) do
+    raise ArgumentError, "PASERK IDs are a one-way transformation"
+  end
+
+  def parse(:k6, :local, paserk, []) do
+    with {:ok, payload} <- strip_header("k6", "local", paserk),
+         {:ok, message} <- Utils.decode_message(payload) do
+      case message do
+        key when byte_size(key) == 32 ->
+          {:ok, Key.new(:v6, :local, key)}
+
+        _ ->
+          {:error, :invalid_key}
+      end
+    end
+  end
+
+  def parse(:k6, :local_pw, paserk, opts) do
+    password = Keyword.fetch!(opts, :password)
+
+    with {:ok, payload} <- strip_header("k6", "local-pw", paserk),
+         {:ok, message} <- Utils.decode_message(payload),
+         {:ok, material} <- PBKW.decrypt(password, :v6, "k6.local-pw.", message) do
+      {:ok, Key.new(:v6, :local, material)}
+    end
+  end
+
+  def parse(:k6, :local_wrap, paserk, opts) do
+    wrapper = Keyword.fetch!(opts, :wrapper)
+    prefix = Wrapper.prefix(wrapper)
+
+    with {:ok, data} <- strip_header("k6", "local-wrap", paserk),
+         {:ok, payload} <- strip_prefix(prefix, data),
+         {:ok, material} <- Wrapper.unwrap(wrapper, :v6, "k6.local-wrap.#{prefix}.", payload) do
+      {:ok, Key.new(:v6, :local, material)}
+    end
+  end
+
+  def parse(:k6, :pid, _paserk, []) do
+    raise ArgumentError, "PASERK IDs are a one-way transformation"
+  end
+
+  def parse(:k6, :public, paserk, []) do
+    with {:ok, payload} <- strip_header("k6", "public", paserk),
+         {:ok, message} <- Utils.decode_message(payload) do
+      case message do
+        public_key when byte_size(public_key) == 1312 ->
+          {:ok, Key.new(:v6, :public, {public_key, nil})}
+
+        _ ->
+          {:error, :invalid_key}
+      end
+    end
+  end
+
+  def parse(:k6, :seal, paserk, opts) do
+    private_key = Keyword.fetch!(opts, :private_key)
+
+    case private_key do
+      sk when byte_size(sk) == 32 -> :ok
+      _ -> raise ArgumentError, "private_key must be a valid X-Wing private key"
+    end
+
+    with {:ok, payload} <- strip_header("k6", "seal", paserk),
+         {:ok, message} <- Utils.decode_message(payload),
+         {:ok, material} <- PKE.decrypt(private_key, :v6, "k6.seal.", message) do
+      {:ok, Key.new(:v6, :local, material)}
+    end
+  end
+
+  def parse(:k6, :secret, paserk, []) do
+    with {:ok, payload} <- strip_header("k6", "secret", paserk),
+         {:ok, message} <- Utils.decode_message(payload) do
+      case message do
+        <<sk::binary-size(32)>> ->
+          {:ok, Key.new(:v6, :public, sk)}
+
+        _ ->
+          {:error, :invalid_key}
+      end
+    end
+  end
+
+  def parse(:k6, :secret_pw, paserk, opts) do
+    password = Keyword.fetch!(opts, :password)
+
+    with {:ok, payload} <- strip_header("k6", "secret-pw", paserk),
+         {:ok, message} <- Utils.decode_message(payload),
+         {:ok, material} <- PBKW.decrypt(password, :v6, "k6.secret-pw.", message) do
+      {:ok, Key.new(:v6, :public, material)}
+    end
+  end
+
+  def parse(:k6, :secret_wrap, paserk, opts) do
+    wrapper = Keyword.fetch!(opts, :wrapper)
+    prefix = Wrapper.prefix(wrapper)
+
+    with {:ok, data} <- strip_header("k6", "secret-wrap", paserk),
+         {:ok, payload} <- strip_prefix(prefix, data),
+         {:ok, material} <- Wrapper.unwrap(wrapper, :v6, "k6.secret-wrap.#{prefix}.", payload) do
+      {:ok, Key.new(:v6, :public, material)}
+    end
+  end
+
+  def parse(:k6, :sid, _paserk, []) do
+    raise ArgumentError, "PASERK IDs are a one-way transformation"
+  end
+
+  def parse(:k5, :lid, _paserk, []) do
+    raise ArgumentError, "PASERK IDs are a one-way transformation"
+  end
+
+  def parse(:k5, :local, paserk, []) do
+    with {:ok, payload} <- strip_header("k5", "local", paserk),
+         {:ok, message} <- Utils.decode_message(payload) do
+      case message do
+        key when byte_size(key) == 32 ->
+          {:ok, Key.new(:v5, :local, key)}
+
+        _ ->
+          {:error, :invalid_key}
+      end
+    end
+  end
+
+  def parse(:k5, :local_pw, paserk, opts) do
+    password = Keyword.fetch!(opts, :password)
+
+    with {:ok, payload} <- strip_header("k5", "local-pw", paserk),
+         {:ok, message} <- Utils.decode_message(payload),
+         {:ok, material} <- PBKW.decrypt(password, :v5, "k5.local-pw.", message) do
+      {:ok, Key.new(:v5, :local, material)}
+    end
+  end
+
+  def parse(:k5, :local_wrap, paserk, opts) do
+    wrapper = Keyword.fetch!(opts, :wrapper)
+    prefix = Wrapper.prefix(wrapper)
+
+    with {:ok, data} <- strip_header("k5", "local-wrap", paserk),
+         {:ok, payload} <- strip_prefix(prefix, data),
+         {:ok, material} <- Wrapper.unwrap(wrapper, :v5, "k5.local-wrap.#{prefix}.", payload) do
+      {:ok, Key.new(:v5, :local, material)}
+    end
+  end
+
+  def parse(:k5, :pid, _paserk, []) do
+    raise ArgumentError, "PASERK IDs are a one-way transformation"
+  end
+
+  def parse(:k5, :public, paserk, []) do
+    with {:ok, payload} <- strip_header("k5", "public", paserk),
+         {:ok, message} <- Utils.decode_message(payload) do
+      case message do
+        public_key when byte_size(public_key) == 2592 ->
+          {:ok, Key.new(:v5, :public, {public_key, nil})}
+
+        _ ->
+          {:error, :invalid_key}
+      end
+    end
+  end
+
+  def parse(:k5, :seal, paserk, opts) do
+    private_key = Keyword.fetch!(opts, :private_key)
+
+    case private_key do
+      sk when byte_size(sk) == 64 -> :ok
+      _ -> raise ArgumentError, "private_key must be a valid ML-KEM-1024 private key"
+    end
+
+    with {:ok, payload} <- strip_header("k5", "seal", paserk),
+         {:ok, message} <- Utils.decode_message(payload),
+         {:ok, material} <- PKE.decrypt(private_key, :v5, "k5.seal.", message) do
+      {:ok, Key.new(:v5, :local, material)}
+    end
+  end
+
+  def parse(:k5, :secret, paserk, []) do
+    with {:ok, payload} <- strip_header("k5", "secret", paserk),
+         {:ok, message} <- Utils.decode_message(payload) do
+      case message do
+        sk when byte_size(sk) == 32 ->
+          {:ok, Key.new(:v5, :public, sk)}
+
+        _ ->
+          {:error, :invalid_key}
+      end
+    end
+  end
+
+  def parse(:k5, :secret_pw, paserk, opts) do
+    password = Keyword.fetch!(opts, :password)
+
+    with {:ok, payload} <- strip_header("k5", "secret-pw", paserk),
+         {:ok, message} <- Utils.decode_message(payload),
+         {:ok, material} <- PBKW.decrypt(password, :v5, "k5.secret-pw.", message) do
+      {:ok, Key.new(:v5, :public, material)}
+    end
+  end
+
+  def parse(:k5, :secret_wrap, paserk, opts) do
+    wrapper = Keyword.fetch!(opts, :wrapper)
+    prefix = Wrapper.prefix(wrapper)
+
+    with {:ok, data} <- strip_header("k5", "secret-wrap", paserk),
+         {:ok, payload} <- strip_prefix(prefix, data),
+         {:ok, material} <- Wrapper.unwrap(wrapper, :v5, "k5.secret-wrap.#{prefix}.", payload) do
+      {:ok, Key.new(:v5, :public, material)}
+    end
+  end
+
+  def parse(:k5, :sid, _paserk, []) do
+    raise ArgumentError, "PASERK IDs are a one-way transformation"
+  end
 
   def parse(:k4, :lid, _paserk, []) do
     raise ArgumentError, "PASERK IDs are a one-way transformation"

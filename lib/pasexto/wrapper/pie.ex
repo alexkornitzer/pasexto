@@ -41,7 +41,7 @@ defmodule Pasexto.Wrap.PIE do
   def prefix(), do: :pie
 
   @impl true
-  def decrypt(key, version, header, message) when version in [:v4, :v2] do
+  def decrypt(key, version, header, message) when version in [:v6, :v4, :v2] do
     with {:ok, secret} <- Key.extract(key, version, :local),
          {:ok, data} <- Utils.decode_message(message) do
       [t, n, c] = Utils.decompose(data, [32, 32, byte_size(data) - 64])
@@ -63,11 +63,12 @@ defmodule Pasexto.Wrap.PIE do
   end
 
   @impl true
-  def decrypt(key, version, header, message) when version in [:v3, :v1] do
+  def decrypt(key, version, header, message) when version in [:v5, :v3, :v1] do
     with {:ok, secret} <- Key.extract(key, version, :local),
          {:ok, data} <- Utils.decode_message(message) do
       [t, n, c] = Utils.decompose(data, [48, 32, byte_size(data) - 80])
-      <<ak::binary-size(32), _::binary>> = :crypto.mac(:hmac, :sha384, secret, <<0x81>> <> n)
+      length = if version in [:v5], do: 48, else: 32
+      <<ak::binary-size(^length), _::binary>> = :crypto.mac(:hmac, :sha384, secret, <<0x81>> <> n)
       msg = header <> n <> c
       t2 = :crypto.mac(:hmac, :sha384, ak, msg)
 
@@ -85,10 +86,11 @@ defmodule Pasexto.Wrap.PIE do
   end
 
   @impl true
-  def encrypt(key, version, header, material) when version in [:v4, :v2] do
+  def encrypt(key, version, header, material) when version in [:v6, :v4, :v2] do
     with {:ok, secret} <- Key.extract(key, version, :local) do
       key =
         case material do
+          {_, sk} when version in [:v6] -> sk
           {pk, sk} -> sk <> pk
           material -> material
         end
@@ -105,7 +107,7 @@ defmodule Pasexto.Wrap.PIE do
   end
 
   @impl true
-  def encrypt(key, version, header, material) when version in [:v3, :v1] do
+  def encrypt(key, version, header, material) when version in [:v5, :v3, :v1] do
     with {:ok, secret} <- Key.extract(key, version, :local) do
       key =
         case material do
@@ -116,7 +118,11 @@ defmodule Pasexto.Wrap.PIE do
       nonce = :crypto.strong_rand_bytes(32)
       digest = :crypto.mac(:hmac, :sha384, secret, <<0x80>> <> nonce)
       <<ek::binary-size(32), n2::binary-size(16)>> = digest
-      <<ak::binary-size(32), _::binary>> = :crypto.mac(:hmac, :sha384, secret, <<0x81>> <> nonce)
+      length = if version in [:v5], do: 48, else: 32
+
+      <<ak::binary-size(^length), _::binary>> =
+        :crypto.mac(:hmac, :sha384, secret, <<0x81>> <> nonce)
+
       c = :crypto.crypto_one_time(:aes_256_ctr, ek, n2, key, false)
       msg = nonce <> c
       tag = :crypto.mac(:hmac, :sha384, ak, header <> msg)
